@@ -6,8 +6,7 @@ import { QwenTokenPlanAdapter } from "./lib/adapter.js";
 import { registerMediaTools } from "./lib/media-tools.js";
 import { normalizeHarnessMode } from "./lib/harness.js";
 import { HarnessBudget } from "./lib/budget.js";
-import { fetchTierInfo, fetchEquityInfo, fetchServiceQuotas, readConsoleCookie } from "./lib/gateway.js";
-import { ReloginFlow } from "./lib/relogin.js";
+import { fetchTierInfo, fetchEquityInfo } from "./lib/bl-cli.js";
 import { createProxyFetch, redactProxyUrl } from "./lib/proxy.js";
 import { trustedRouteRequest } from "./lib/route-guard.js";
 import { SITE_ENDPOINTS, deriveRoute, isAutoEndpoint, detectSite } from "./lib/site.js";
@@ -56,9 +55,15 @@ export const Config = z.object({
   catalogRefreshMinutes: z.number().min(1).default(30),
   // 套餐余量刷新周期：6 小时 → 1 小时（用户要求 2026-11-04）。
   tierRefreshHours: z.number().min(0.5).default(1),
-  consoleCookieEnv: z.string().role("credential-ref").default("BAILIAN_CONSOLE_COOKIE"),
-  // Cookie 失效时自动开 Chrome 登录页并在登录成功后收割新 Cookie 写回；false 关闭。
-  autoRelogin: z.boolean().default(true),
+  // 额度数据源（2026-12-08 改造）：由百炼官方 CLI 提供，不再读浏览器 Cookie。
+  // `bl` 自己管理凭据（`bl auth login` 一次，长期有效），不打开任何浏览器。
+  blBin: z.string().default("bl")
+    .description("百炼 CLI 可执行文件名或绝对路径。默认 bl；Windows 下可能是 bl.cmd。"),
+  // 以下两项在 2026-12-08 改造后失效，保留仅为配置向后兼容（旧 cordis.patch.yml 里
+  // 写着的值不会因此报「未知配置项」）。consoleCookieEnv 已无代码读取；
+  // serviceQuotas 对应的「服务自带免费额度」层不再提供（bl 无等价命令，见 lib/bl-cli.js）。
+  consoleCookieEnv: z.string().role("credential-ref").default("BAILIAN_CONSOLE_COOKIE")
+    .description("【已废弃】控制台 Cookie 凭据名。改用 bl CLI 后不再读取此值。"),
   tier: z.string().default("auto"),
   harnessBudget: z.any(),
   // 出站代理：留空读 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 环境变量；"none"/"off"/"direct" 强制直连。
@@ -224,15 +229,14 @@ export function apply(ctx, config = {}) {
   // REFRESH_TIMEOUT_MS（45s，lib/client.js），否则用户等到的是前端超时报错而不是状态。
   const FOREGROUND_REFRESH_WAIT_MS = 8_000;
 
-  // 等级信息：立即取一次，之后按 tierRefreshHours（默认 1 小时）周期刷新；
-  // 控制台 Cookie 缺失或网关失败时用 config.tier/内置表兜底（standard），预算机制不失效。
-  // Cookie 类失败自动触发登录会话（autoRelogin 开启且有 Chrome 桥时）：开登录页轮询收割，
-  // 登录成功 → 新 Cookie 写回 ~/.dsh/.env + 凭据服务 → 立即重取等级/权益（见下方 relogin）。
-  const cookieEnv = String(config.consoleCookieEnv || "BAILIAN_CONSOLE_COOKIE");
-  const resolveCookie = async () => {
-    const storedCookie = await ctx.credentials.resolve(cookieEnv);
-    return storedCookie?.value ?? readConsoleCookie(cookieEnv);
-  };
+  // 等级信息：立即取一次，之后按 tierRefreshHours（默认 1 小时）周期刷新。
+  //
+  // 数据源是 `bl` CLI，不再是控制台 Cookie 网关（2026-12-08 改造）：
+  // 旧实现需要 BAILIAN_CONSOLE_COOKIE，约 24h 过期后只能拉起 Chrome 打开百炼
+  // 控制台登录页人工收割 —— 这是「Chrome 里莫名出现百炼页面」的根源。
+  // `bl` 自行管理凭据（`bl auth login` 一次，长期有效），无需浏览器、无需 Cookie。
+  // 取数失败时沿用 config.tier / 内置表兜底，预算机制不因取不到数而失效。
+  const blBin = String(config.blBin || "bl");
   let tierRefreshing = null;
   let tierRetryTimer = null;
   // 「60 秒后自动重试一次」必须名副其实：重试再失败不再排下一次，
@@ -242,24 +246,12 @@ export function apply(ctx, config = {}) {
     if (tierRefreshing) return tierRefreshing;
     tierRefreshing = (async () => {
       try {
-        const cookie = await resolveCookie();
-        if (!cookie) {
-          budget.setTierFallback(`未配置 ${cookieEnv}（~/.dsh/.env）`);
-          relogin.maybeAuto(`未配置 ${cookieEnv}`).catch(() => {});
-          return;
-        }
-        const info = await fetchTierInfo({ cookie, fetchImpl: proxyFetch, signal: refreshSignal() });
-        if (!stopped) {
-          budget.setTier(info);
-          // 取数成功 = Cookie 仍有效：清零自动登录的连续失败计数。
-          relogin.noteSuccess();
-        }
+        const info = await fetchTierInfo({ bin: blBin });
+        if (!stopped) budget.setTier(info);
       } catch (error) {
         if (stopped) return;
         const reason = error instanceof Error ? error.message : String(error);
         budget.setTierFallback(reason);
-        // Cookie 过期/失效签名 → 自动开登录会话（冷却期内不重复弹页）。
-        relogin.maybeAuto(reason).catch(() => {});
         // 启动/热重载瞬间宿主网络偶发未就绪（实测一次 "fetch failed"，重试即恢复）：
         // 60 秒后自动重试一次，避免带着兜底等级等满整个刷新周期。只重试一次：
         // 再失败交给周期刷新（tierRefreshHours）兜底，不无限排 60s。
@@ -275,48 +267,28 @@ export function apply(ctx, config = {}) {
     return tierRefreshing;
   };
 
-  // 登录会话编排：成功后立即重取等级与权益（面板恢复真实数据的钩子）。
-  const relogin = new ReloginFlow({
-    ctx,
-    cookieEnv,
-    logger: ctx.logger,
-    autoEnabled: config.autoRelogin !== false,
-    onSuccess: async () => {
-      if (stopped) return;
-      await Promise.allSettled([refreshTier(), refreshEquities()]);
-    },
-  });
-
-  // 权益明细（每项权益 剩余/周期配额，控制台 queryTokenPlanEquityInfo 同源）：
+  // 权益明细（每项权益 剩余/周期配额，来自 `bl token-plan harness-quota`）：
   // 每 10 分钟刷新一次 + 面板点「刷新」强制回源；失败保留旧数据（面板回退静态配额）。
+  //
+  // 注意 2026-12-08 改造带来的口径变化：
+  //   旧实现有「两层」——Layer 1 服务自带免费额度（OpenAPI ListBailianFreetier +
+  //   DescribeFqInstance，需 Cookie），Layer 2 Token Plan 附赠权益。bl 没有 Layer 1
+  //   的等价命令（`bl usage free` 是模型级额度，口径不同，不能冒充），故本版只取 Layer 2。
+  //   config.serviceQuotas 因此不再起作用，保留字段仅为配置向后兼容（见 schema 注释）。
   const EQUITY_REFRESH_MS = 10 * 60_000;
   let equityRefreshing = null;
   const refreshEquities = () => {
     if (equityRefreshing) return equityRefreshing;
     equityRefreshing = (async () => {
       try {
-        const cookie = await resolveCookie();
-        if (!cookie) return;
-        // 两层独立取数、独立落盘：任一层失败不该让另一层的快照作废
-        // （它们来自不同接口，第一层还多一跳 DescribeFqInstance，更容易失败）。
-        const [equityResult, serviceResult] = await Promise.allSettled([
-          fetchEquityInfo({ cookie, fetchImpl: proxyFetch, signal: refreshSignal() }),
-          config.serviceQuotas === false
-            ? Promise.resolve(null)
-            : fetchServiceQuotas({ cookie, fetchImpl: proxyFetch, signal: refreshSignal() }),
-        ]);
+        const list = await fetchEquityInfo({ bin: blBin });
         if (stopped) return;
-        if (equityResult.status === "fulfilled") {
-          // 成功但返回空列表（等级不含权益/接口结构变更）也要落盘：否则旧快照会一直
-          // 被当成新鲜数据，把已经变化的额度继续按旧值判定。
-          budget.setEquities(equityResult.value);
-          // 官方余额是唯一的挂/摘依据：回源后立刻重算，耗尽的服务当场摘掉，
-          // 让内置工具接回去（否则模型会继续调一个必然超额失败的 MCP 工具）。
-          mcp.refresh();
-        }
-        if (serviceResult.status === "fulfilled" && serviceResult.value !== null) {
-          budget.setServiceQuotas(serviceResult.value);
-        }
+        // 成功但返回空列表（未接入/权益未下发/接口结构变更）也要落盘：否则旧快照会一直
+        // 被当成新鲜数据，把已经变化的额度继续按旧值判定。
+        budget.setEquities(list);
+        // 官方余额是唯一的挂/摘依据：回源后立刻重算，耗尽的服务当场摘掉，
+        // 让内置工具接回去（否则模型会继续调一个必然超额失败的 MCP 工具）。
+        mcp.refresh();
       } catch { /* 保留旧数据；下轮周期或面板刷新再试 */ }
       finally { equityRefreshing = null; }
     })();
@@ -401,7 +373,8 @@ export function apply(ctx, config = {}) {
         }),
       ),
       // 登录会话状态：waiting = 已开登录页等待收割；failed = 上次会话失败（面板给指引）。
-      relogin: relogin.state(),
+      // 额度数据源说明：改造后只有 bl CLI 一个来源，不再有登录会话状态。
+      quotaSource: { kind: "bl", bin: blBin },
       provider: {
         id: providerId,
         displayName,
@@ -647,11 +620,16 @@ export function apply(ctx, config = {}) {
           }
           // 面板「一键登录」：开 Chrome 登录页并进入收割轮询；结果由后续 status 轮询带回。
           if (req.method === "POST" && sub === "login") {
-            const r = await relogin.start({ auto: false });
+            // bl 架构下没有浏览器登录：返回明确说明，避免旧面板按钮静默失败。
+            return json(res, 410, {
+              error: "本插件已改用 bl CLI 取数，不再需要浏览器登录。",
+              hint: "若 bl 未登录，请在终端执行：bl auth login",
+              ...statusPayload(),
+            });
             return json(res, r.ok ? 200 : 502, { ...statusPayload(), login: r });
           }
           if (req.method === "POST" && sub === "login/cancel") {
-            relogin.cancel("用户取消了登录");
+            return json(res, 200, statusPayload());
             return json(res, 200, statusPayload());
           }
           return json(res, 404, { error: "not found" });
@@ -677,7 +655,6 @@ export function apply(ctx, config = {}) {
     return () => {
       stopped = true;
       lifetime.abort();
-      relogin.dispose();
       try { proxyFetch.close?.(); } catch { /* best effort */ }
       clearTimer(catalogTimer);
       clearTimer(tierTimer);
@@ -703,7 +680,7 @@ export function apply(ctx, config = {}) {
     `权益 MCP ${mcpBootText}；额度显示 ${config.serviceQuotas === false ? "仅 Token Plan 权益" : "服务自带额度 + Token Plan 权益（两层）"}；` +
     `媒体工具 ${config.mediaTools === false ? "关闭" : "开启"}；调用观察 ${[...watched].join("/")}；` +
     `目录补货 ${feed ? `开启 → ${String(config.feedProvider || "qwentokenplan")}${config.feedReasoning === false ? "（不含档位）" : ""}` : "关闭"}；目录每 ${refreshMinutes} 分钟刷新；` +
-    `套餐每 ${tierRefreshHours} 小时刷新；Cookie 失效${config.autoRelogin === false ? "不会" : "将"}自动开登录页收割）`,
+    `套餐每 ${tierRefreshHours} 小时刷新；额度经 bl CLI 取数（${blBin}），无浏览器登录）`,
   );
 }
 

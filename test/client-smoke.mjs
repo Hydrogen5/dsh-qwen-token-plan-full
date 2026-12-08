@@ -129,10 +129,10 @@ assert.ok(planJson.includes('standard'), 'plan 面板显示等级');
 assert.ok(planJson.includes('qtpf-big'), 'plan 面板含剩余大数字');
 assert.ok(planJson.includes('"aria-label":"套餐剩余"'), 'plan 面板 dialog 标签正确');
 assert.ok(planJson.includes('18900'), 'plan 面板含折算剩余 Credits');
-// 一键登录常驻：Cookie 有效（source=gateway）时按钮也在，说明行是常态提示。
-assert.ok(planJson.includes('qtpf-login'), 'plan 面板常驻登录区块');
-assert.ok(planJson.includes('🔑 一键登录'), 'Cookie 有效时登录按钮仍显示');
-assert.ok(planJson.includes('登录完成即自动更新 Cookie'), '常态提示文案正确');
+// 数据源说明常驻：改造后是只读文案，没有按钮。
+assert.ok(planJson.includes('qtpf-login'), 'plan 面板常驻数据源说明区');
+assert.ok(!planJson.includes('🔑'), '不再有一键登录按钮');
+assert.ok(!planJson.includes('Chrome'), '面板不出现 Chrome 相关文案');
 
 const budgetJson = renderWith('budget').json;
 // 负向断言只看面板本体（徽标 title 悬浮说明仍保留额度摘要，不属于面板）。
@@ -173,20 +173,22 @@ const litePanel = liteJson.slice(liteJson.indexOf('qtpf-panel'));
 assert.ok(liteJson.includes('Lite / Essential 套餐不含下列权益'), 'lite 等级显示升级提示');
 assert.ok(!litePanel.includes('95/100次'), 'lite 面板不列权益配额');
 
-// Cookie 失效（source=builtin）：登录按钮带失效提示。
+// 取数失败（有 fallbackReason）：显示 bl 回退提示，且不再有登录按钮。
 const stale = structuredClone(STATUS);
 stale.tier.source = 'builtin';
+stale.tier.fallbackReason = 'bl CLI 未找到（bl）';
+stale.quotaSource = { kind: 'bl', bin: 'bl' };
 const staleJson = renderWith('plan', stale).json;
-assert.ok(staleJson.includes('控制台 Cookie 已失效'), '兜底等级显示失效提示');
-assert.ok(staleJson.includes('🔑 一键登录'), '失效时登录按钮可点');
+assert.ok(staleJson.includes('回退内置配额表'), '取数失败显示回退提示');
+assert.ok(!staleJson.includes('🔑'), '改造后不再有登录按钮');
 
-// 登录会话进行中：显示等待文案 + 取消，不显示登录按钮。
-const waitingStatus = structuredClone(STATUS);
-waitingStatus.relogin = { state: 'waiting', startedAt: Date.now() };
-const waitingJson = renderWith('plan', waitingStatus).json;
-assert.ok(waitingJson.includes('等待登录完成'), 'waiting 显示等待文案');
-assert.ok(waitingJson.includes('取消'), 'waiting 提供取消按钮');
-assert.ok(!waitingJson.includes('🔑 一键登录'), 'waiting 时不显示登录按钮');
+// 取数正常：显示数据源说明。
+const okStatus = structuredClone(STATUS);
+okStatus.tier.fallbackReason = null;
+okStatus.quotaSource = { kind: 'bl', bin: 'bl' };
+const okJson = renderWith('plan', okStatus).json;
+assert.ok(okJson.includes('额度来自百炼 CLI'), '正常时显示 bl 数据源');
+assert.ok(!okJson.includes('Chrome'), '面板不出现 Chrome 相关文案');
 
 const closedJson = renderWith(null).json;
 assert.ok(closedJson.includes('◔ 套餐剩余 42.0%'), '套餐徽标文案保留');

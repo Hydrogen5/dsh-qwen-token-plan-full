@@ -18,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isolateHome } from "./home.mjs";
 import { HarnessBudget } from "../lib/budget.js";
-import { SERVICE_QUOTA_TYPES, SERVICE_QUOTA_COMMODITY } from "../lib/gateway.js";
+import { SERVICE_QUOTA_TYPES, SERVICE_QUOTA_COMMODITY } from "../lib/quotas.js";
 
 const DAY_MS = 86_400_000;
 

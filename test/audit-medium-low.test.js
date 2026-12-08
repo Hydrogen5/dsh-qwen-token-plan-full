@@ -11,8 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { probeModelCapabilities, clearProbeCache } from '../lib/capability-probe.js';
 import { DynamicCatalog } from '../lib/catalog.js';
 import { asrSecondsFromResult, MCP_HOSTS, registerEquityMcp } from '../lib/mcp-equity.js';
-import { ReloginFlow, updateEnvFile } from '../lib/relogin.js';
-import { readConsoleCookie } from '../lib/gateway.js';
 import { registerMediaTools } from '../lib/media-tools.js';
 import { CatalogFeed } from '../lib/catalog-feed.js';
 import { detectSite } from '../lib/site.js';
@@ -103,73 +101,6 @@ test('#7 & #17: asrSecondsFromResult avoids double-counting & metadata inflation
   await mcp.rearm();
   assert.equal(registered.get('EnhancedSearch')?.url, 'https://maas.qianwenaiapi.com/api/v1/mcps/EnhancedSearch/mcp');
   mcp.dispose();
-});
-
-test('#8 & #9: ReloginFlow creates ~/.dsh, updates stale env, deduplicates start(), and stops cleanly on dispose()', async () => {
-  const { home, restore } = isolateHome('qtpf-relogin-ml-');
-  const prevEnv = process.env.TEST_STALE_COOKIE;
-  try {
-    // ~/.dsh 尚未创建时 updateEnvFile 不报 ENOENT
-    assert.equal(fs.existsSync(path.join(home, '.dsh')), false);
-    updateEnvFile('TEST_STALE_COOKIE', 'ticket=fresh1');
-    assert.ok(fs.readFileSync(path.join(home, '.dsh', '.env'), 'utf8').includes('TEST_STALE_COOKIE=ticket=fresh1'));
-
-    // 过期环境变量存在时，#persist 同步更新 process.env，避免 readConsoleCookie 继续被遮蔽
-    process.env.TEST_STALE_COOKIE = 'ticket=stale';
-    let onSuccessCalls = 0;
-    const bridgeCalls = { open: 0, close: [] };
-    let resolveOpen;
-    const bridge = {
-      available: () => true,
-      open: () => new Promise((r) => { bridgeCalls.open += 1; resolveOpen = r; }),
-      close: async (id) => { bridgeCalls.close.push(id); },
-      hasTab: async () => true,
-      findConsoleTab: async () => null,
-      harvestCookie: async () => null,
-      launch: async () => true,
-    };
-    const flow = new ReloginFlow({
-      ctx: { timeout: () => () => {} },
-      cookieEnv: 'TEST_STALE_COOKIE',
-      bridge,
-      onSuccess: () => { onSuccessCalls += 1; },
-    });
-    // 并发两次 start() 只开一次标签
-    const p1 = flow.start();
-    const p2 = flow.start();
-    assert.equal((await p2).already, true);
-    await new Promise((r) => setImmediate(r));
-    // 在 open 返回前 dispose() → 返回后立即关闭无主标签，不建立会话
-    flow.dispose();
-    resolveOpen(77);
-    const r1 = await p1;
-    assert.equal(r1.ok, false);
-    assert.equal(bridgeCalls.open, 1);
-    assert.deepEqual(bridgeCalls.close, [77]);
-    assert.equal(onSuccessCalls, 0);
-
-    // 静默收割走 #persist 后，stale process.env 应被新值覆盖
-    const flow2 = new ReloginFlow({
-      ctx: { timeout: () => () => {} },
-      cookieEnv: 'TEST_STALE_COOKIE',
-      bridge: {
-        available: () => true,
-        open: async () => 99,
-        close: async () => {},
-        hasTab: async () => true,
-        findConsoleTab: async () => 88,
-        harvestCookie: async () => 'ticket=brandnew',
-        launch: async () => true,
-      },
-    });
-    const r2 = await flow2.start();
-    assert.equal(r2.silent, true);
-    assert.equal(readConsoleCookie('TEST_STALE_COOKIE'), 'ticket=brandnew');
-  } finally {
-    if (prevEnv === undefined) delete process.env.TEST_STALE_COOKIE;
-    else process.env.TEST_STALE_COOKIE = prevEnv;
-    restore();
-  }
 });
 
 test('#10: media-tools counts L1+L2 capacity in pre-flight and extracts JSON-escaped image URLs', async (t) => {

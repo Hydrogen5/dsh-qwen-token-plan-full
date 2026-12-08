@@ -15,7 +15,7 @@
 - **动态模型目录与能力探测**：内置 14 个模型 + 定时同步线上 `/v1/models`，自动探测视觉输入、输出上限与推理档位；支持国内站 / 国际站自动判定。
 - **双协议与内置工具**：千问 / DeepSeek 系走 Responses API（含 `web_search`、`code_interpreter`、`web_extractor` 等服务端内置工具），GLM 系走 Chat Completions，支持思考强度控制。
 - **百炼 MCP 权益通道**：对接 7 个百炼官方 MCP 服务，用按量付费 Key 真扣套餐权益而非消耗 Credits，按余额自动挂载/卸载。
-- **两层免费额度面板**：实时展示「服务自带免费额度 → Token Plan 权益」双层余量与当前扣减层，支持一键控制台登录同步。
+- **权益额度面板**：实时展示 Token Plan 附赠权益的余量与当前扣减层（额度经 `bl` CLI 取数，无浏览器登录）。
 - **多模态生成工具**：内置 `qwen_generate_image`（生图，MCP/API 双通道）、`qwen_generate_speech`（语音合成自动落盘）、`qwen_generate_video`（视频异步生成与下载）。
 - **稳定与安全**：可配置空闲超时与重试策略、支持 HTTP/HTTPS 出站代理、内置 SSRF/重定向/凭据脱敏防护。
 
@@ -73,24 +73,24 @@ dsh plugin --profile <profile> add link:/绝对路径/dsh-qwen-token-plan-full
   `^0.2.1-rc.5 || ^0.2.2-rc.1`（0.2.1-rc.5 至 0.2.2-rc.x 均可安装）。
 - **账号**：需要阿里云百炼 **Token Plan 个人版**订阅，并在 Settings → Models 配置凭据引用
   `QWEN_TOKEN_PLAN_CN_API_KEY`；缺失时请求报 `MISSING_CREDENTIAL`。
-  权益面板的精确余额另需 `BAILIAN_CONSOLE_COOKIE`（`~/.dsh/.env` 或环境变量）；
-  没有它时预算退回「官方周期配额 − 本地计数」的本地估算，功能不失效。
+  套餐用量与权益余额**改由百炼官方 CLI（`bl`）提供**，不需要浏览器、不需要 Cookie。
+  插件在后台调用 `bl usage token-plan` 与 `bl token-plan harness-quota` 取数；
+  `bl` 未安装或未登录时面板显示回退原因，预算退回内置配额表，聊天功能不受影响。
+  恢复方式：终端执行 `bl auth login`（一次即可，`bl` 自己管理凭据，不会过期弹窗）。
 - **想真正用上套餐单列的 Harness 权益**（那 20 张图、100 次搜索……）：还需一把
   **百炼按量付费 Key**（`sk-` / `sk-ws-` 开头，[百炼控制台](https://bailian.console.aliyun.com/)
   → API-KEY 创建），存为凭据引用 `BAILIAN_PAYG_API_KEY`。Token Plan 专属 Key（`sk-sp-`）
   只抵扣 Credits、打 MCP 一律 401。没配这把 Key 时插件照常工作，只是所有调用都花 Credits，
   面板会如实标出来。详见「Harness 权益 MCP 通道」。
-- **自动登录弹窗纪律**：只有本地**取不到** `BAILIAN_CONSOLE_COOKIE`（未配置/缺少）时插件才会自动开控制台登录页；
-  Cookie 在但网关判它无效（过期/限流/瞬断）**不自动弹**——面板留错误文案，等下次定时刷新自愈，
-  或你在面板手动点「一键登录」。自动会话还有 2 小时冷却与「失败当日不再弹」熔断。
-  自动重登流程依赖第三方插件 [dsh-chrome-bridge](https://github.com/OrderG-X/dsh-chrome-bridge) 及其 Chrome 扩展。
-  **macOS** 下插件可直接拉起 Chrome 完成重登；**Windows/Linux** 下自动拉起不可用
-  （`lib/relogin.js` 仅 darwin 走 `/usr/bin/open -a Google Chrome`），需手动更新
-  `~/.dsh/.env` 里的 Cookie，或先装 dsh-chrome-bridge 由桥收割。
-- **网络/代理**：大陆网络直连百炼控制台网关可能被 TLS 重置；Node 的 `fetch` 不读系统代理，
-  需配置 `proxy` 或 `HTTPS_PROXY`，见下文「出站代理」专节。
+- **为什么去掉浏览器登录**：0.7.x 及以前直连控制台网关，需要 `BAILIAN_CONSOLE_COOKIE`，
+  约 24 小时过期后只能拉起 Chrome 打开百炼控制台登录页人工收割——这正是「Chrome 里
+  莫名出现百炼页面」的根源。本版删除了 `lib/relogin.js`、`lib/bridge-client.js` 与
+  `lib/gateway.js`，不再依赖 [dsh-chrome-bridge](https://github.com/OrderG-X/dsh-chrome-bridge)，
+  也不再打开任何页面。
+- **网络/代理**：`bl` 自身遵守其代理配置；本插件查询额度不再走 Node `fetch`，
+  故 `proxy` 只影响模型请求本身，见下文「出站代理」专节。
 - **平台**：聊天、动态目录、图片/视频生成、代理支持跨平台（macOS/Windows/Linux）；
-  仅「自动拉起 Chrome 重登」为 macOS 专属，见上。
+  额度查询依赖 `bl` 可执行文件，Windows 下可能是 `bl.cmd`，可用 `blBin` 配置指定。
 
 ## 相对旧插件的改进
 
@@ -131,7 +131,7 @@ dsh plugin --profile <profile> add link:/绝对路径/dsh-qwen-token-plan-full
 | `proxy` | 出站代理（控制台网关、模型请求、媒体下载同步生效）。留空读 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`；`none`/`off`/`direct` 强制直连；仅支持 http/https（socks 不支持） |
 | `tier` | `auto` | 网关不可达时的兜底等级：`lite`/`essential`/`standard`/`pro` |
 | `tierRefreshHours` | `1` | 等级/配额刷新周期（小时） |
-| `consoleCookieEnv` | `BAILIAN_CONSOLE_COOKIE` | 控制台 Cookie 的凭据名（~/.dsh/.env 或环境变量） |
+| `blBin` | `bl` | 百炼 CLI 可执行文件名或绝对路径（Windows 可为 `bl.cmd`） |
 | `registerProvider` | `true` | `false` = 观察-only：不注册 adapter/provider（模型从选择器消失），面板/计数/媒体工具照常。徽标门控自 v0.4.0 起跟随 `watchedProviders`（宿主 status 下发），普通线路下也显示 |
 | `watchedProviders` | `["qwentokenplan"]` | 旁路观察名单：这些 provider 的调用也计入面板「本周期调用次数」（本插件 providerId 始终在内）；媒体工具门控与权益 MCP 执行许可同用此名单 |
 | `catalogFeed` | `true` | 目录补货：定期从普通线路自己的域名抓 /models，把新对话模型追加进 pi-ai 该线路的 models 配置 |
@@ -256,17 +256,21 @@ Node 的 `fetch` 默认**不读系统代理设置**，所以即使系统代理�
 
 服务端内置工具（联网搜索等）按**每项权益的返回/调用次数**限额，额度 = 定价页官方周期配额：
 
-1. 插件用 `BAILIAN_CONSOLE_COOKIE`（与 dsh-token-plan-quota 同一份，~/.dsh/.env）调控制台网关，
-   拿到你的等级（`subscription.specCode`）与计费周期锚点（`usage.per1MonthResetTime`，套餐重置日）。
-2. 每项权益一个周期的配额（`lib/gateway.js` 的 `ENTITLEMENT_QUOTAS`，2026-11-03 抓自定价页
+1. 插件调用 `bl usage token-plan` 拿到月度已用百分比与计费周期锚点
+   （`per1MonthPercentage` / `per1MonthResetTime`，即套餐重置日）。`bl` 自行管理凭据，
+   不需要 Cookie、不需要浏览器；未登录时由 `bl auth login` 在终端完成一次即可。
+2. 每项权益一个周期的配额（`lib/quotas.js` 的 `ENTITLEMENT_QUOTAS`，2026-11-03 抓自定价页
    「Harness 权益」表）：standard → 联网搜索增强 100 次、垂类搜索 100 次、网页解析 1000 次、
    代码解释器 100 次、语音合成 1 万字符、语音识别 5 小时、图像生成 20 张；pro → 500/500/5000/500/
    1 万/5 小时/50 张。lite/essential 不含这些权益（不声明服务端工具）。
-3. **剩余额度优先取控制台真实余额**（`queryTokenPlanEquityInfo`，与面板权益页同源），
+3. **剩余额度优先取官方真实余额**（`bl token-plan harness-quota`，与面板权益页同源），
    再叠加「上次拉取之后本地新增的调用数」：`剩余 = 官网 available − sinceFetch`。
    这样别的设备/客户端/网页版用掉的额度也会被算进来，同时不遗漏刷新间隔内的新调用。
-   控制台数据不可用时（Cookie 失效、从未拉取成功、超过新鲜度阈值，默认 15 分钟，
+   官方数据不可用时（`bl` 未安装/未登录、从未拉取成功、超过新鲜度阈值，默认 15 分钟，
    `harnessBudget.equityFreshMinutes` 可调）退回本地估算：`剩余 = 官方周期配额 − 本周期调用次数`。
+   注意：账号若没有 harness 权益（或尚未接入），`bl token-plan harness-quota` 会全部返回
+   `status=issuing` 且不含 `totalQuota`/`availableQuota`，此时插件返回空列表并退回本地估算，
+   **绝不会**用内置表虚构一个配额出来。
    本地计数在每次 **MCP 权益调用**派发时加一（v0.5.0 起，见「Harness 权益 MCP 通道」）；
    `qwen_generate_image` 走 MCP 时按落盘张数计入图像生成额度，走模型 API 时**不记权益**
    （那条路花的是 Credits，记了会把没花掉的权益显示成已用）。服务端内置工具调用同样不记权益。
@@ -436,7 +440,11 @@ v0.5.1 起七项权益一一对应七个真实服务，实测全部 `connected`�
 
 ### 本地验证
 
-在插件目录执行 `npm test`（19 个测试文件共 252 项：compat + relogin + stream + tier-retry + route-guard + model-display + catalog-feed + observer + capability-probe + config-knobs + stream-resilience + probe-integrity + media-safety + budget-merge + mcp-equity + quota-layers + tts + audit-medium-low + deep-audit-fixes，含媒体下载 SSRF/重定向/0字节与错误页拒收、流内错误分类（Chat 与 Responses 两条路线）、HTTP 429 与额度措辞的优先级、探测完整性与流内限流防毒化、跨实例预算合并与第一层三元组原子合并、纯文本生图端点回归、MCP 权益通道挂/摘与超额派发拦截、**MCP 派发按真实单位记账（字符/张/秒）与 asr 秒数在 `tools/result` 补记**、两层额度与扣减层判定、**第一层免费额度不虚扣第二层权益（含跨层拆分与周期翻页）**、语音合成落盘与按字符记账、**Chat 工具调用分片归并（空串 id/空 name 不覆盖、并行不污染、tool 先于 user 排序）、SSE 心跳续命、内置工具让位需本次请求带 MCP 工具**）。runner 逐文件串行执行（Windows 上唯一全绿的组合，见 `test/run.mjs` 注释）。另有 `test/client-smoke.mjs` 单独跑（面板渲染桩，不在 runner 内；含来源标签与权益通道断言：缺 Key 时全标 Credits 且给出凭据名、连通项按扣减层标注、无 mcpManager 时说明原因；以及 v0.6.0 的两层断言：两小节并列且顺序与抵扣顺序一致、两层各自的真实数字、第一层耗尽转标套餐权益、第一层缺数据时不谎报、视频 10 秒试用按秒显示；v0.6.2 追加：第一层用尽行整行隐去、全部用尽时整节隐去、用尽与取数失败严格区分；v0.7.4 追加：关闭第一层或已拉取为空时不误报暂不可用；v0.7.5 追加：`McpBlock` `no-manager` 提示与 `serviceQuotasFresh` 过期判定断言）。
+在插件目录执行 `npm test`（18 个测试文件共 231 项：compat + stream + tier-retry + route-guard + model-display + catalog-feed + observer + capability-probe + config-knobs + stream-resilience + probe-integrity + media-safety + budget-merge + mcp-equity + quota-layers + tts + audit-medium-low + deep-audit-fixes，含媒体下载 SSRF/重定向/0字节与错误页拒收、流内错误分类（Chat 与 Responses 两条路线）、HTTP 429 与额度措辞的优先级、探测完整性与流内限流防毒化、跨实例预算合并与第一层三元组原子合并、纯文本生图端点回归、MCP 权益通道挂/摘与超额派发拦截、**MCP 派发按真实单位记账（字符/张/秒）与 asr 秒数在 `tools/result` 补记**、两层额度与扣减层判定、**第一层免费额度不虚扣第二层权益（含跨层拆分与周期翻页）**、语音合成落盘与按字符记账、**Chat 工具调用分片归并（空串 id/空 name 不覆盖、并行不污染、tool 先于 user 排序）、SSE 心跳续命、内置工具让位需本次请求带 MCP 工具**）。runner 逐文件串行执行（Windows 上唯一全绿的组合，见 `test/run.mjs` 注释）。
+
+> v0.8.0 起，`relogin.test.js` 随 `lib/relogin.js` 一并移除；`audit-medium-low` 与
+> `deep-audit-fixes` 中依赖 `relogin`/`gateway`/`bridge-client` 的用例同步删除，
+> `tier-retry` 的失败注入从替换 `fetch` 改为 `blBin` 指向不存在的二进制。另有 `test/client-smoke.mjs` 单独跑（面板渲染桩，不在 runner 内；含来源标签与权益通道断言：缺 Key 时全标 Credits 且给出凭据名、连通项按扣减层标注、无 mcpManager 时说明原因；以及 v0.6.0 的两层断言：两小节并列且顺序与抵扣顺序一致、两层各自的真实数字、第一层耗尽转标套餐权益、第一层缺数据时不谎报、视频 10 秒试用按秒显示；v0.6.2 追加：第一层用尽行整行隐去、全部用尽时整节隐去、用尽与取数失败严格区分；v0.7.4 追加：关闭第一层或已拉取为空时不误报暂不可用；v0.7.5 追加：`McpBlock` `no-manager` 提示与 `serviceQuotasFresh` 过期判定断言）。
 
 下载类用例把 DNS 钉在 mock 上（`pinPublicDns`）：本机 DNS 会把 `*.invalid` 泛解析到
 `198.18.x.x`（RFC 2544 基准段，属 SSRF 闸的内网地址），不钉死就会随网络环境随机失败。
